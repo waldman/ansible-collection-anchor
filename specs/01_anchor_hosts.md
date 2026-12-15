@@ -12,10 +12,11 @@ This plugin reads them.
 ## Usage
 
 ```yaml
-zk_members: "{{ lookup('anchor_hosts', 'home/production/zookeeper') }}"
+zk_members: "{{ lookup('waldman.anchor.anchor_hosts', 'home/production/zookeeper') }}"
 ```
 
-`lookup()` is Ansible's own function. `anchor_hosts` is this plugin.
+`lookup()` is Ansible's own function. `waldman.anchor.anchor_hosts` is this plugin,
+named in full like `amazon.aws.aws_secret`.
 
 In a template:
 
@@ -26,18 +27,23 @@ servers={% for m in zk_members %}{{ m.networking.ip.eth1 }}:2181{{ "," if not lo
 Several nodes give one combined list:
 
 ```yaml
-hbase_members: "{{ lookup('anchor_hosts', 'home/production/hbase_master', 'home/production/hbase_region') }}"
+hbase_members: "{{ lookup('waldman.anchor.anchor_hosts', 'home/production/hbase_master', 'home/production/hbase_region') }}"
 ```
 
 ## Setup
 
-The consumer repo vendors this collection under `collections/` and adds one line
-to its `ansible.cfg`, so that Ansible finds the plugin by its short name:
+The consumer repo lists the collection in its `requirements.yml`, pinned to a
+version:
 
-```ini
-[defaults]
-lookup_plugins = collections/ansible_collections/waldman/anchor/plugins/lookup
+```yaml
+collections:
+  - name: https://github.com/waldman/ansible-collection-anchor.git
+    type: git
+    version: <tag>
 ```
+
+Each host installs it with `ansible-galaxy collection install -r requirements.yml`,
+as it does for `amazon.aws`. No `ansible.cfg` change is needed.
 
 ## Result
 
