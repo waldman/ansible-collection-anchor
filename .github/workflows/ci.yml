@@ -1,0 +1,29 @@
+#
+# ci.yml
+#
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: python:${{ matrix.python }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {ansible: "2.14", python: "3.9"}
+          - {ansible: "2.16", python: "3.11"}
+          - {ansible: "2.19", python: "3.12"}
+          - {ansible: "2.20", python: "3.12"}
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install "ansible-core~=${{ matrix.ansible }}.0" -r tests/requirements.txt
+      - run: pytest tests
