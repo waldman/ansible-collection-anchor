@@ -1,0 +1,6 @@
+#
+# requirements.txt — ansible-core is chosen by the caller
+#
+boto3
+moto[dynamodb]
+pytest

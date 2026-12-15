@@ -1,0 +1,18 @@
+#
+# galaxy.yml
+#
+namespace: waldman
+name: anchor
+version: 0.1.0
+readme: README.md
+authors:
+  - waldman
+description: Ansible plugins for roles applied by Anchor
+license:
+  - MIT
+repository: https://github.com/waldman/ansible-collection-anchor
+build_ignore:
+  - tests
+  - .github
+  - .gitignore
+  - .pytest_cache
