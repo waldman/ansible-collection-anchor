@@ -14,7 +14,7 @@ This plugin is the read side.
 
 ```yaml
 - ansible.builtin.set_fact:
-    zk_members: "{{ lookup('waldman.anchor.anchor_lookup', 'home/production/zookeeper') }}"
+    zk_members: "{{ lookup('anchor_lookup', 'home/production/zookeeper') }}"
 
 - ansible.builtin.template:
     src: zoo.cfg.j2
@@ -28,10 +28,21 @@ server.{{ loop.index }}={{ m.networking.ip.eth1 }}:2888:3888
 {% endfor %}
 ```
 
+The short name `anchor_lookup` needs one line in the tree's `ansible.cfg`,
+pointing at the collection vendored under `collections/`:
+
+```ini
+[defaults]
+lookup_plugins = collections/ansible_collections/waldman/anchor/plugins/lookup
+```
+
+Without that line Ansible finds the plugin only by its full name,
+`waldman.anchor.anchor_lookup`, if the collection is on its collections path.
+
 Several nodes return one combined list:
 
 ```yaml
-"{{ lookup('waldman.anchor.anchor_lookup', 'home/production/hbase_master', 'home/production/hbase_region') }}"
+"{{ lookup('anchor_lookup', 'home/production/hbase_master', 'home/production/hbase_region') }}"
 ```
 
 A host that wants its own peers passes `anchor_node`, which Anchor already

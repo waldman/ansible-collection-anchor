@@ -5,7 +5,7 @@ Ansible collection `waldman.anchor`, the companion of
 of a node, and their IPs.
 
 ```yaml
-zk_members: "{{ lookup('waldman.anchor.anchor_lookup', 'home/production/zookeeper') }}"
+zk_members: "{{ lookup('anchor_lookup', 'home/production/zookeeper') }}"
 ```
 
 **Status:** spec only, nothing to install yet. See
