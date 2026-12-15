@@ -59,23 +59,17 @@ A list with one entry per host, sorted by `hostname`:
 
 ## Which Hosts Are Returned
 
-Hosts whose record:
+Every host in the table whose record has exactly the requested `node` (no
+wildcards) and has `networking`.
 
-1. has exactly the requested `node` (no wildcards),
-2. has `networking`, and
-3. was written within the last `max_age` seconds. Default: 24 hours.
-
-A host whose last run failed is still returned.
-
-**Why 24 hours:** with a short limit, every reboot would make all peers rewrite
-their config, and rewrite it again when the host returns. To remove a host at
-once, delete its record from the table.
+**If it is in the table, it is returned.** The plugin does not judge whether a host
+is alive, and its last run may have failed. How long a record stays is the table's
+business: its TTL, or someone deleting the record.
 
 ## Options
 
 | Option | Default | Also read from |
 |---|---|---|
-| `max_age` | `86400` | |
 | `table` | required | variable `anchor_state_table` |
 | `region` | required | variable `anchor_aws_region` |
 
