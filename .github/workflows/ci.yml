@@ -14,6 +14,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    container: python:${{ matrix.python }}
     strategy:
       fail-fast: false
       matrix:
@@ -24,8 +25,5 @@ jobs:
           - {ansible: "2.20", python: "3.12"}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
       - run: pip install "ansible-core~=${{ matrix.ansible }}.0" -r tests/requirements.txt
       - run: pytest tests
