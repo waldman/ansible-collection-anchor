@@ -5,6 +5,7 @@ Ansible plugins for roles applied by [Anchor](https://github.com/waldman/anchor)
 | Plugin | What it returns |
 |---|---|
 | `waldman.anchor.anchor_hosts` | the hosts of a node, with their IPs ([spec](specs/01_anchor_hosts.md)) |
+| `waldman.anchor.anchor_facts` | a value another host saved for this one, encrypted (module and lookup; [spec](specs/02_anchor_facts.md), not implemented yet) |
 
 ```yaml
 zk_members: "{{ lookup('waldman.anchor.anchor_hosts', 'home/production/zookeeper') }}"
