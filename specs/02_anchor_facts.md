@@ -154,7 +154,10 @@ that only need a value once (formatting, joining) read it only then.
 
 ## Facts Table
 
-One DynamoDB table, named by `anchor_facts_table`, created by the operator:
+One DynamoDB table, named by `anchor_facts_table`, created by the operator.
+Anchor passes the state table's name plus `-facts` (`fleet-state` gives
+`fleet-state-facts`; Anchor spec 12), so every host sharing a state table uses
+the same facts table:
 
 | Key | Attribute | Type | Value |
 |---|---|---|---|
