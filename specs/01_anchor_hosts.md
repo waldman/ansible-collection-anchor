@@ -47,10 +47,13 @@ as it does for `amazon.aws`. No `ansible.cfg` change is needed.
 
 ## Result
 
-A list with one entry per host, sorted by `hostname`:
+A list with one entry per host, **oldest first**: sorted by `first_run_time`,
+then `id`.
 
 ```yaml
 - hostname: zk-01.example.com
+  id: 3f9a2c1e…                       # full id, 64 hex characters
+  first_run_time: 2026-12-20T14:02:11Z
   node: home/production/zookeeper
   networking:
     ip:      {default: 10.0.1.15,   eth0: 10.0.1.15,   eth1: 192.168.50.15}
@@ -62,11 +65,40 @@ A list with one entry per host, sorted by `hostname`:
   lookup result, so the plugin returns the whole list as its single element.
 - **Only these fields.** Values that change on every run, such as `apply_time`,
   are left out, so an unchanged cluster never shows up as a template change.
+- **Hosts are told apart by `id`**, not `hostname`: several hosts may share a
+  name ([Anchor spec 13](https://github.com/waldman/anchor/blob/master/specs/13_host_identity.md)).
+
+## The First Host
+
+`first` of the list is the node's oldest member. It stays first until it leaves
+the table, whoever joins, so a role can let it do what one host must do:
+
+```yaml
+- ansible.builtin.set_fact:
+    first: "{{ lookup('waldman.anchor.anchor_hosts', anchor_node) | first }}"
+
+- name: only on the first host
+  ...
+  when: first.id == anchor_id
+```
+
+Compare ids, never hostnames: in a group of instances with one hostname, every
+host would believe it is first. `anchor_id` is passed by Anchor on every run.
+
+When the first host leaves, the next oldest becomes first. A role that hands out
+something created once (a cluster id) has the new first host share what it
+already has on disk, not create a new one.
+
+`first_run_time` restarts when a record leaves the table and comes back: a host
+that was off for longer than the table's TTL, or one that was forgotten, rejoins
+as the newest.
 
 ## Which Hosts Are Returned
 
 Every host in the table whose record has exactly the requested `node` (no
-wildcards) and has `networking`.
+wildcards), has `networking`, and whose `id` is the SHA-256 of its `public_key`.
+A record that fails that check is skipped with a warning: it claims an id that is
+not its own.
 
 **If it is in the table, it is returned.** The plugin does not judge whether a host
 is alive, and its last run may have failed. How long a record stays is the table's
@@ -113,7 +145,8 @@ access control.
 
 - ansible-core 2.14 or later
 - `boto3`
-- Anchor daemons that publish `networking` (newer than v0.3.2)
+- Anchor daemons with host identity ([spec 13](https://github.com/waldman/anchor/blob/master/specs/13_host_identity.md)), whose
+  records are keyed by `id`
 
 ## Out of Scope
 

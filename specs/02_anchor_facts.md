@@ -34,37 +34,47 @@ Save, on the host that has the value:
 Read, on any reader:
 
 ```yaml
-# one value per saving host
+# one entry per saving host
 keys: "{{ lookup('waldman.anchor.anchor_facts', 'home/production/ceph-mon', 'ceph_admin_pubkey') }}"
-# → {"mon-1.example.com": "ssh-ed25519 AAAA..."}
+# → [{"host": "mon-1.example.com", "id": "3f9a2c1e…", "value": "ssh-ed25519 AAAA..."}]
 
-# the value saved by one host
+# just the values
+authorized: "{{ keys | map(attribute='value') }}"
+
+# the value saved by one host: a hostname, or an id
 key: "{{ lookup('waldman.anchor.anchor_facts', 'home/production/ceph-mon', 'ceph_admin_pubkey',
                 host='mon-1.example.com') }}"
 ```
 
 ## Who Saves a Value
 
-**A value belongs to the host that saved it.** Several hosts may save a value
-under the same name; each saves its own and nobody overwrites anyone else's. The
-lookup returns them keyed by hostname, or the one asked for with `host=`.
+**A value belongs to the host that saved it**, by its id
+([Anchor spec 13](https://github.com/waldman/anchor/blob/master/specs/13_host_identity.md)). Several hosts may save a value under the
+same name, also hosts with the same hostname; each saves its own and nobody
+overwrites anyone else's. The lookup returns them all, or the one asked for with
+`host=`.
 
-There is no "first one wins" and no "the first host" built in. A cluster that
-needs one value for all members names the host that creates it, usually the one
-built first:
+There is no "first one wins" built in. A cluster that needs one value for all
+members lets one host create it, usually the node's oldest member, `first` of
+`anchor_hosts` (spec 01):
 
 ```yaml
-# kafka-1 formats its storage with a new id, then shares the id it has on disk
+- ansible.builtin.set_fact:
+    first: "{{ lookup('waldman.anchor.anchor_hosts', anchor_node) | first }}"
+
+# the first broker formats its storage with a new id, then shares the id it has on disk
 - waldman.anchor.anchor_facts:
     name: cluster_id
     value: "{{ kafka_meta['cluster.id'] }}"
-  when: inventory_hostname == kafka_first_host
+  when: first.id == anchor_id
 
 - ansible.builtin.set_fact:
     kafka_cluster_id: "{{ lookup('waldman.anchor.anchor_facts', anchor_node, 'cluster_id',
-                                 host=kafka_first_host) }}"
-  when: inventory_hostname != kafka_first_host and not kafka_formatted
+                                 host=first.id) }}"
+  when: first.id != anchor_id and not kafka_formatted
 ```
+
+Nobody types an id: it is passed from one lookup to the next.
 
 A value no host has yet (a password chosen by the operator) is not a hand-off. It
 goes in the node file or the node's secret.
@@ -76,8 +86,9 @@ hosts**: the members of those nodes as `anchor_hosts` returns them, with their
 public keys. It then keeps exactly one copy per member:
 
 - **A new member** gets its copy on the saving host's next run.
-- **A host whose key changed** (rebuilt, key file deleted) gets a new copy on the
-  saving host's next run.
+- **A host whose key changed** (rebuilt, key file deleted) has a new id: it is
+  a new member and gets its copy on the saving host's next run. Its old id's copy
+  goes when the old record leaves the table.
 - **A host that left** (its record is no longer in the table, or is in another
   node) has its copy deleted on the saving host's next run. It may still remember
   a value it already read; change the value if that matters.
@@ -100,16 +111,17 @@ keeps a copy for itself, whatever `readers` says: it holds the list of readers
 | `region` | string | variable `anchor_aws_region` | |
 | `key` | path | variable `anchor_host_key` | the host's private key |
 
-The saving host is `inventory_hostname`, which under Anchor is the host's real
-hostname, the same as in its state record.
+The saving host is the host whose `key` is used: its id is computed from that
+key, not taken from a variable or from `inventory_hostname`.
 
-**Writes only when something changed:** the value, the set of readers, or a
-reader's key. An unchanged run reads and writes nothing else, and reports
-`changed: false`. Encryption gives different bytes on every call, so rewriting
+**Writes only when something changed:** the value or the set of readers (a
+host whose key changed is a new reader). An unchanged run reads and writes
+nothing else, and reports `changed: false`. Encryption gives different bytes on every call, so rewriting
 blindly would cost one write per reader per run.
 
-Returns `changed`, `readers` (hostnames that hold a copy) and `skipped`
-(members without a public key). Never the value.
+Returns `changed`, `readers` (the hosts that hold a copy, each as
+`{host, id}`) and `skipped` (members without a public key, the same way). Never
+the value.
 
 **Check mode** (`anchor --dry`) computes and reports the change, and writes
 nothing.
@@ -117,19 +129,25 @@ nothing.
 ## Lookup
 
 ```
-lookup('waldman.anchor.anchor_facts', <node>, <name> [, host=<hostname>])
+lookup('waldman.anchor.anchor_facts', <node>, <name> [, host=<hostname or id>])
 ```
 
-- **Without `host`:** a dict, saving hostname → value, of every copy of `<name>`
-  saved for this host by members of `<node>`. Empty when there is none.
-- **With `host`:** the value saved by that host, a string. **Fails** when there is
-  no copy, with a message that says which host it waits for:
-  `no copy of cluster_id from kafka-1 for kafka-2 yet; it is written on kafka-1's
-  next run`.
+- **Without `host`:** a list with one entry, `{host, id, value}`, per copy of
+  `<name>` saved for this host by members of `<node>`, in `anchor_hosts` order
+  (oldest saving host first). Empty when there is none. `host` is the saving
+  host's hostname, `id` its full id.
+- **With `host`:** the value saved by that host, a string. `host` is a host
+  reference (Anchor spec 13): a hostname, or an id or a prefix of one, matched
+  against the members of `<node>`.
+  - **Several members match** (they share the hostname): **fails**, listing them
+    with their short ids. Pass `.id` from `anchor_hosts` instead.
+  - **No copy** from the one that matches: **fails**, with a message that says
+    which host it waits for: `no copy of cluster_id from kafka-1 (3f9a2c1) for
+    kafka-2 (c41d9e0) yet; it is written on kafka-1's next run`.
 
-A copy counts only if its saving host is **in the table, in `<node>`, with the
-public key the copy was made with**. Copies from a host that left are ignored
-(and with `host=`, fail), as `anchor_hosts` would no longer return that host.
+A copy counts only if its saving host is **in the table and in `<node>`**, as
+`anchor_hosts` returns it. Copies from a host that left are ignored (and with
+`host=`, fail).
 
 The lookup reads; it behaves the same under `--dry`. Values are secret: tasks
 that use them set `no_log: true`.
@@ -143,8 +161,7 @@ the reader. None is turned into an empty result.
 |---|---|
 | Option or variable missing | which one |
 | Table cannot be read or written | table, region, AWS error |
-| Copy made for a different key of this host | the host's key changed; wait for the saving host's next run |
-| Copy does not match the saving host's published key | the saving host's key changed; wait for its next run |
+| `host=` matches several members | the matches, with their short ids |
 | Copy fails to decrypt | the copy is damaged or forged |
 
 A host's **first run** always fails on a `host=` lookup: it publishes its key at
@@ -161,8 +178,8 @@ the same facts table:
 
 | Key | Attribute | Type | Value |
 |---|---|---|---|
-| Partition | `reader` | String | the reading host's hostname |
-| Sort | `fact` | String | `<node>#<name>#<saving hostname>` |
+| Partition | `reader` | String | the reading host's id |
+| Sort | `fact` | String | `<node>#<name>#<saving host's id>` |
 
 One item per value, saving host and reader:
 
@@ -170,12 +187,11 @@ One item per value, saving host and reader:
 |---|---|---|
 | `nonce` | Binary | 12 random bytes |
 | `ciphertext` | Binary | the encrypted value |
-| `saver_key` | String | fingerprint of the saving host's public key |
-| `reader_key` | String | fingerprint of the reader's public key |
-| `readers` | Map | on the saving host's own copy only: reader hostname → `reader_key` |
+| `readers` | Map | on the saving host's own copy only: reader id → reader hostname |
 
-Fingerprint: as in Anchor spec 12 (first 16 hex characters of the SHA-256 of the
-raw public key).
+Ids are as in Anchor spec 13: the SHA-256 of the raw public key, in hex. A
+copy is bound to both keys by its place, so it needs no key fingerprints: a host
+whose key changed has a new id, and so a new partition.
 
 A reader finds all its copies of a value with one `Query` (`reader` = itself,
 `fact` begins with `<node>#<name>#`), or one `GetItem` with `host=`. Items have no
@@ -193,13 +209,14 @@ NaCl's `crypto_box`, with primitives from the `cryptography` library:
 2. `key = HKDF-SHA256(shared, salt = none, info = "anchor-facts v1" ‖ saver
    public key ‖ reader public key)`, 32 bytes.
 3. `ciphertext = ChaCha20-Poly1305(key, nonce, value, associated data =
-   "<node>\n<name>\n<saving hostname>\n<reader hostname>")`, nonce random.
+   "<node>\n<name>\n<saving host's id>\n<reader's id>")`, nonce random.
 
 The associated data ties a copy to its place: a copy moved to another value,
 node or host fails to decrypt.
 
 The reader takes the saving host's public key from that host's **state record**,
-never from the copy.
+never from the copy, and only from a record whose id is the SHA-256 of that
+key.
 
 ## Saving, Step by Step
 
@@ -208,7 +225,7 @@ never from the copy.
 2. Find the members of `readers` (one `Query` on `node-index` per node), plus the
    saving host itself.
 3. Value changed: write every member's copy. Otherwise write only for members
-   missing from the map or with a different key.
+   missing from the map.
 4. Delete the copies of hosts in the map that are no longer members.
 5. Write the saving host's own copy, with the new `readers` map, **last**. A run
    that stops halfway is redone on the next run.
@@ -239,7 +256,7 @@ Trust: see Anchor spec 12. Write access to the state table is the boundary.
 
 - ansible-core 2.14 or later (it requires `cryptography`)
 - `boto3`
-- Anchor daemons with the host key (newer than v0.3.2)
+- Anchor daemons with host identity ([spec 13](https://github.com/waldman/anchor/blob/master/specs/13_host_identity.md))
 
 ## Out of Scope
 
