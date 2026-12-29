@@ -55,13 +55,13 @@ EXAMPLES = r"""
 
 RETURN = r"""
 readers:
-  description: Hostnames that hold a copy, this host included.
+  description: The hosts that hold a copy, this host included, each as C({host, id}).
   type: list
-  elements: str
+  elements: dict
   returned: always
 skipped:
-  description: Members without a public key, who get no copy.
+  description: Members without a public key, who get no copy, each as C({host, id}).
   type: list
-  elements: str
+  elements: dict
   returned: always
 """

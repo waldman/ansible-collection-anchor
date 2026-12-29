@@ -8,9 +8,11 @@ import re
 
 from ansible.errors import AnsibleActionFail
 from ansible.plugins.action import ActionBase
+from ansible.utils.display import Display
 from ansible_collections.waldman.anchor.plugins.lookup.anchor_hosts import query
 from ansible_collections.waldman.anchor.plugins.plugin_utils.anchor_facts import (
-    FactsError, aws, fact_key, fingerprint, load_key, public_bytes, published_key, seal, unseal)
+    FactsError, aws, fact_key, load_key, public_bytes, seal, unseal)
+from ansible_collections.waldman.anchor.plugins.plugin_utils.anchor_identity import host_id, verified_key
 
 try:
     import boto3
@@ -72,58 +74,73 @@ class ActionModule(ActionBase):
         if len(value.encode()) > MAX_VALUE:
             raise FactsError("the value of %s is over 256 KB" % name)
         node = self._variable(task_vars, "anchor_node")
-        me = task_vars["inventory_hostname"]
         readers = [node] if args["readers"] is None else args["readers"]
 
+        # This host is the one whose key is used, named by its id (Anchor spec 13).
         key = load_key(args["key"])
         my_public = public_bytes(key)
+        me = host_id(my_public)
         dynamodb = boto3.resource("dynamodb", region_name=region)
         facts = dynamodb.Table(args["table"])
         fact = fact_key(node, name, me)
+        about = "%s from %s" % (name, task_vars["inventory_hostname"])
 
-        # 1. What is stored: the value and the readers map, from the own copy.
+        # 1. What is stored: the value and the readers map (id -> hostname), from the own copy.
         stored, stored_readers = None, {}
         with aws(args["table"], region):
             own = facts.get_item(Key={"reader": me, "fact": fact}).get("Item")
         if own:
             try:
-                stored = unseal(key, my_public, node, name, me, me, own)
+                stored = unseal(key, my_public, node, name, me, me, own, about)
                 stored_readers = dict(own.get("readers", {}))
             except FactsError:
                 pass  # rewritten below, as if missing
 
-        # 2. The members of readers, plus this host.
-        members = {}
+        # 2. The members of readers (as anchor_hosts returns them), plus this host.
+        members, skipped = {}, {}
         with aws(args["state_table"], region):
             state = dynamodb.Table(args["state_table"])
             for reader_node in readers:
                 for record in query(state, reader_node):
-                    if "networking" in record:  # as anchor_hosts returns them
-                        members[record["hostname"]] = published_key(record)
-        members[me] = my_public
-        keys = {host: public for host, public in members.items() if public}
-        wanted = {host: fingerprint(public) for host, public in keys.items()}
-        skipped = sorted(host for host, public in members.items() if not public)
+                    if "networking" not in record:
+                        continue
+                    if "public_key" not in record:
+                        skipped[record["id"]] = record["hostname"]
+                        continue
+                    public = verified_key(record)
+                    if public is None:
+                        Display().warning("anchor_facts: no copy for %s (%s): its id is not the hash of "
+                                          "its public_key" % (record.get("hostname"), record.get("id")))
+                        continue
+                    members[record["id"]] = (record["hostname"], public)
+        members.setdefault(me, (task_vars["inventory_hostname"], my_public))
+        wanted = {i: hostname for i, (hostname, _) in members.items()}
 
         result = {"changed": stored != value or stored_readers != wanted,
-                  "readers": sorted(wanted), "skipped": skipped}
+                  "readers": listed(wanted), "skipped": listed(skipped)}
         if not result["changed"] or self._task.check_mode:
             return result
 
         # 3. Write the copies that changed. 4. Delete those of hosts that left.
+        # A renamed reader changes only the map, in the own copy.
         if stored != value:
-            writes = [host for host in keys if host != me]
+            writes = [i for i in members if i != me]
         else:
-            writes = [host for host in keys if host != me and stored_readers.get(host) != wanted[host]]
-        deletes = [host for host in stored_readers if host not in wanted]
+            writes = [i for i in members if i != me and i not in stored_readers]
+        deletes = [i for i in stored_readers if i not in wanted]
         with aws(args["table"], region):
             with facts.batch_writer() as batch:
-                for host in writes:
-                    batch.put_item(Item=seal(key, keys[host], node, name, me, host, value))
-                for host in deletes:
-                    batch.delete_item(Key={"reader": host, "fact": fact})
+                for i in writes:
+                    batch.put_item(Item=seal(key, members[i][1], node, name, me, i, value))
+                for i in deletes:
+                    batch.delete_item(Key={"reader": i, "fact": fact})
             # 5. The own copy last: a run that stops halfway is redone on the next.
             item = seal(key, my_public, node, name, me, me, value)
             item["readers"] = wanted
             facts.put_item(Item=item)
         return result
+
+
+def listed(hosts):
+    """[{host, id}] from id -> hostname, sorted by hostname, then id."""
+    return [{"host": h, "id": i} for i, h in sorted(hosts.items(), key=lambda e: (e[1], e[0]))]
