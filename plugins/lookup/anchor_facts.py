@@ -7,9 +7,11 @@ author: waldman (@waldman)
 short_description: A value other hosts saved for this one, decrypted
 description:
   - Returns the copies of a value that members of a node saved for this host with the module
-    C(waldman.anchor.anchor_facts), as a dict from saving hostname to value.
+    C(waldman.anchor.anchor_facts), as a list of C({host, id, value}), oldest saving host first.
   - With C(host), returns the value saved by that host, and fails when there is none yet.
-  - A copy counts only if its saving host is in the state table, in the node, with the key the copy was made with.
+  - C(host) is a hostname, or an id or a prefix of one (7 characters or more). It fails when it
+    matches several members of the node, which happens when they share a hostname; pass an id then.
+  - A copy counts only if its saving host is in the state table and in the node.
   - Credentials come from the standard AWS chain.
 requirements:
   - boto3
@@ -18,7 +20,7 @@ options:
     description: The node of the saving hosts, then the value's name.
     required: true
   host:
-    description: Return only the value saved by this host.
+    description: Return only the value saved by this host, a hostname or an id.
     type: str
   table:
     description: The facts table.
@@ -44,25 +46,35 @@ options:
 
 EXAMPLES = r"""
 - ansible.builtin.set_fact:
-    keys: "{{ lookup('waldman.anchor.anchor_facts', 'home/production/ceph-mon', 'ceph_admin_pubkey') }}"
+    keys: "{{ lookup('waldman.anchor.anchor_facts', 'home/production/ceph-mon', 'ceph_admin_pubkey')
+              | map(attribute='value') }}"
   no_log: true
 
 - ansible.builtin.set_fact:
     key: "{{ lookup('waldman.anchor.anchor_facts', 'home/production/ceph-mon', 'ceph_admin_pubkey',
                     host='mon-1.example.com') }}"
   no_log: true
+
+# The value of the node's oldest member, named by id: works when hostnames repeat.
+- ansible.builtin.set_fact:
+    cluster_id: "{{ lookup('waldman.anchor.anchor_facts', anchor_node, 'cluster_id',
+                           host=(lookup('waldman.anchor.anchor_hosts', anchor_node) | first).id) }}"
+  no_log: true
 """
 
 RETURN = r"""
 _raw:
-  description: Saving hostname to value, or with C(host) the value.
+  description: A list of C({host, id, value}), or with C(host) the value.
   type: raw
 """
 
 from ansible.errors import AnsibleLookupError
 from ansible.plugins.lookup import LookupBase
+from ansible_collections.waldman.anchor.plugins.lookup.anchor_hosts import members
 from ansible_collections.waldman.anchor.plugins.plugin_utils.anchor_facts import (
-    FactsError, aws, load_key, published_key, unseal)
+    FactsError, aws, load_key, public_bytes, unseal)
+from ansible_collections.waldman.anchor.plugins.plugin_utils.anchor_identity import (
+    describe, host_id, matches, oldest_first, verified_key)
 
 try:
     import boto3
@@ -97,35 +109,46 @@ class LookupModule(LookupBase):
         region = self._required("region", "anchor_aws_region")
         key = load_key(self._required("key", "anchor_host_key"))
         host = self.get_option("host")
-        me = variables["inventory_hostname"]
+        # This host is named by its id (Anchor spec 13); the hostname is for messages.
+        me = host_id(public_bytes(key))
+        me_named = "%s (%s)" % (variables["inventory_hostname"], me[:7])
 
         dynamodb = boto3.resource("dynamodb", region_name=region)
+        facts = dynamodb.Table(table)
         prefix = "%s#%s#" % (node, name)
+
+        if host:
+            with aws(state_table, region):
+                found = sorted(matches(host, members(dynamodb.Table(state_table), node)), key=oldest_first)
+            if len(found) > 1:
+                raise FactsError("host=%s matches %d members of %s: %s; pass the id of one"
+                                 % (host, len(found), node, describe(found)))
+            if not found:
+                raise FactsError("host=%s is not a member of %s; its copy of %s is ignored" % (host, node, name))
+            saver = found[0]
+            saver_named = describe([saver])
+            with aws(table, region):
+                item = facts.get_item(Key={"reader": me, "fact": prefix + saver["id"]}).get("Item")
+            if not item:
+                raise FactsError("no copy of %s from %s for %s yet; it is written on %s's next run"
+                                 % (name, saver_named, me_named, saver["hostname"]))
+            return unseal(key, verified_key(saver), node, name, saver["id"], me, item,
+                          "%s from %s for %s" % (name, saver_named, me_named))
+
         with aws(table, region):
-            facts = dynamodb.Table(table)
-            if host:
-                item = facts.get_item(Key={"reader": me, "fact": prefix + host}).get("Item")
-                items = [item] if item else []
-            else:
-                items = list(copies(facts, me, prefix))
-        savers = {item["fact"][len(prefix):]: item for item in items}
+            savers = {item["fact"][len(prefix):]: item for item in copies(facts, me, prefix)}
         with aws(state_table, region):
             records = state_records(dynamodb, state_table, sorted(savers))
 
-        values = {}
-        for saver, item in sorted(savers.items()):
-            record = records.get(saver)
-            if record is None or record.get("node") != node:
-                if host:
-                    raise FactsError("%s is not in %s; its copy of %s is ignored" % (saver, node, name))
-                continue
-            values[saver] = unseal(key, published_key(record), node, name, saver, me, item)
-        if not host:
-            return values
-        if host not in values:
-            raise FactsError("no copy of %s from %s for %s yet; it is written on %s's next run"
-                             % (name, host, me, host))
-        return values[host]
+        values = []
+        for record in sorted(records.values(), key=oldest_first):
+            public = verified_key(record)
+            if record.get("node") != node or public is None:
+                continue  # left the node, or not what it claims to be
+            about = "%s from %s for %s" % (name, describe([record]), me_named)
+            value = unseal(key, public, node, name, record["id"], me, savers[record["id"]], about)
+            values.append({"host": record["hostname"], "id": record["id"], "value": value})
+        return values
 
 
 def copies(table, reader, prefix):
@@ -139,18 +162,18 @@ def copies(table, reader, prefix):
         args["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
 
-def state_records(dynamodb, table, hostnames):
-    """The state records of hostnames, by hostname; BatchGetItem takes 100 keys at a time."""
+def state_records(dynamodb, table, ids):
+    """The state records of ids, by id; BatchGetItem takes 100 keys at a time."""
     found = {}
-    for start in range(0, len(hostnames), 100):
+    for start in range(0, len(ids), 100):
         request = {table: {
-            "Keys": [{"hostname": h} for h in hostnames[start:start + 100]],
-            "ProjectionExpression": "hostname, #node, public_key",
+            "Keys": [{"id": i} for i in ids[start:start + 100]],
+            "ProjectionExpression": "id, hostname, #node, public_key, first_run_time",
             "ExpressionAttributeNames": {"#node": "node"},
         }}
         while request:
             page = dynamodb.batch_get_item(RequestItems=request)
             for record in page["Responses"].get(table, []):
-                found[record["hostname"]] = record
+                found[record["id"]] = record
             request = page.get("UnprocessedKeys")
     return found

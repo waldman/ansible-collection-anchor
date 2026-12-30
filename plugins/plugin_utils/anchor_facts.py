@@ -1,9 +1,7 @@
 #
 # anchor_facts.py — what the anchor_facts action and lookup share (specs/02_anchor_facts.md)
 #
-import base64
 import contextlib
-import hashlib
 import os
 
 from cryptography.exceptions import InvalidTag
@@ -49,27 +47,8 @@ def public_bytes(key):
     return key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
 
 
-def fingerprint(public):
-    """As in Anchor spec 12."""
-    return hashlib.sha256(public).hexdigest()[:16]
-
-
-def published_key(record):
-    """The raw public key in a state record, or None when it has none."""
-    text = record.get("public_key")
-    if text is None:
-        return None
-    try:
-        public = base64.b64decode(text, validate=True)
-    except ValueError:
-        public = b""
-    if len(public) != 32:
-        raise FactsError("the state record of %s has an invalid public_key" % record["hostname"])
-    return public
-
-
-def fact_key(node, name, saver):
-    return "%s#%s#%s" % (node, name, saver)
+def fact_key(node, name, saver_id):
+    return "%s#%s#%s" % (node, name, saver_id)
 
 
 def _cipher(own_key, peer_public, saver_public, reader_public):
@@ -82,34 +61,27 @@ def _aad(node, name, saver, reader):
     return ("%s\n%s\n%s\n%s" % (node, name, saver, reader)).encode()
 
 
-def seal(saver_key, reader_public, node, name, saver, reader, value):
-    """The item holding reader's copy of value."""
+def seal(saver_key, reader_public, node, name, saver_id, reader_id, value):
+    """The item holding the reader's copy of value. Hosts are named by id: a copy
+    is bound to both keys by its place (specs/02_anchor_facts.md)."""
     saver_public = public_bytes(saver_key)
     nonce = os.urandom(12)
     cipher = _cipher(saver_key, reader_public, saver_public, reader_public)
     return {
-        "reader": reader,
-        "fact": fact_key(node, name, saver),
+        "reader": reader_id,
+        "fact": fact_key(node, name, saver_id),
         "nonce": nonce,
-        "ciphertext": cipher.encrypt(nonce, value.encode(), _aad(node, name, saver, reader)),
-        "saver_key": fingerprint(saver_public),
-        "reader_key": fingerprint(reader_public),
+        "ciphertext": cipher.encrypt(nonce, value.encode(), _aad(node, name, saver_id, reader_id)),
     }
 
 
-def unseal(reader_key, saver_public, node, name, saver, reader, item):
-    """The value in reader's copy, checked against both hosts' keys."""
-    about = "%s from %s for %s" % (name, saver, reader)
+def unseal(reader_key, saver_public, node, name, saver_id, reader_id, item, about):
+    """The value in the reader's copy; about names it in the error."""
     reader_public = public_bytes(reader_key)
-    if item.get("reader_key") != fingerprint(reader_public):
-        raise FactsError("%s: %s's key changed since the copy was made; wait for %s's next run"
-                         % (about, reader, saver))
-    if saver_public is None or item.get("saver_key") != fingerprint(saver_public):
-        raise FactsError("%s: %s's key changed since it made the copy; wait for its next run" % (about, saver))
     try:
         cipher = _cipher(reader_key, saver_public, saver_public, reader_public)
         value = cipher.decrypt(_bytes(item["nonce"]), _bytes(item["ciphertext"]),
-                               _aad(node, name, saver, reader))
+                               _aad(node, name, saver_id, reader_id))
     except (InvalidTag, ValueError, KeyError):
         raise FactsError("%s: the copy is damaged or forged" % about)
     return value.decode()
